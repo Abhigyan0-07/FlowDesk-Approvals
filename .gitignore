@@ -9,3 +9,5 @@ playwright-report
 supabase/.temp
 supabase/.branches
 *.log
+
+next-env.d.ts

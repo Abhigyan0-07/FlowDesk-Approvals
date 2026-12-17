@@ -1,0 +1,88 @@
+# FlowDesk
+
+FlowDesk routes workplace requests from a private draft to a reviewer decision. The [recorded browser demo](FlowDesk-demo.webm) follows a training request across both roles. See the [30-minute walkthrough](WALKTHROUGH.md) for a guided code review.
+
+**Cancellation assumption** — Creators can cancel their own draft or submitted request. Approved, rejected and cancelled requests are terminal. The PRD leaves cancellation after rejection ambiguous. To change this interpretation, update the shared transition map, SQL guard and matrix tests together.
+
+## Run locally
+
+Use Node 22.20+ on the 22 line, npm and Docker with Linux containers. The Supabase CLI is pinned by the lockfile. Run these from the project root with Docker running.
+
+```sh
+npm ci
+npx supabase start -x studio,imgproxy,inbucket,logflare,vector,realtime,storage-api,edge-runtime,supavisor
+node scripts/local.mjs
+npm run seed
+npm run dev
+```
+
+Open [the local dashboard](http://localhost:3000). The local script reads Supabase status and creates a gitignored .env.local with a random demo password. It refuses to overwrite an existing file. Run the seed once on an empty demo project. It creates confirmed accounts through the admin API, promotes only the newly created reviewer and inserts seven fictional requests through the transactional function. It fails on an existing account to avoid granting privileges to someone else.
+
+| Email | Access |
+| --- | --- |
+| creator@flowdesk.example | Own requests and history |
+| reviewer@flowdesk.example | Submitted queue and own decisions |
+
+Both accounts use DEMO_PASSWORD from .env.local. These are shared fictional identities. Anyone holding the password can act in either role and see shared demo data. Use a separate disposable project, keep credentials private, rotate after evaluation and never enter real workplace information. Disable open signups in hosted Auth. The local config disables signups on startup. Admin-created users default to Creator even if metadata specifies a role.
+
+For later sessions restart the same Supabase stack and run npm run dev. Stop it with npx supabase stop. Keep local keys and database volumes private.
+
+## Server configuration
+
+| Variable | Purpose |
+| --- | --- |
+| SUPABASE_URL | Project API URL |
+| SUPABASE_ANON_KEY | Supabase client key for session and RLS reads |
+| SUPABASE_SERVICE_ROLE_KEY | Privileged server key for mutations, scoped name resolution and offline provisioning |
+| AI_PROVIDER | openai by default, or gemini through its OpenAI-compatible endpoint |
+| AI_MODEL | gpt-4o-mini by default. Set a compatible structured-output model when switching providers |
+| AI_API_KEY | Key for the selected provider |
+| DEMO_PASSWORD | Local seed and tests only, minimum 14 characters |
+| ISOLATED_DEMO | Set to yes only while seeding a disposable hosted project |
+
+All settings stay server-side. Never prefix keys with NEXT_PUBLIC_. Restart after editing the environment. Without an AI key manual workflows remain available and extraction returns 503. To verify a real provider, enter a fictional request under New request → Draft with AI, generate, inspect and edit both fields, then save. Only the entered prompt goes to the model. Generated content has no authority to save or transition a request.
+
+## Design
+
+- Next.js App Router and React render a responsive Tailwind dashboard. Native dialogs, labelled controls, React Hook Form and Sonner handle interactions. Search and status filtering operate on the authenticated dataset. Refresh retrieves current data. Reviewer counts include the shared queue and personal decisions.
+- src/proxy.ts verifies Supabase Auth and selects the role route. Server-only cookie handling uses HttpOnly and SameSite Lax with Secure on Vercel. API handlers independently call getUser and load the profile. Invalid sessions return 401. Writes require JSON and reject cross-site browser requests.
+- src/app/api/[...path]/route.ts handles HTTP dispatch and structured errors. src/server/requests.ts parses strict Zod payloads and checks ownership, visibility and role. src/domain/workflow.ts supplies the five legal edges and visible actions. Request content is fixed after saving. Review comments are optional.
+- The migration enables RLS on all three tables. Users have SELECT access under policies and cannot assign roles, mutate requests or edit history directly. Reviewer access ends when someone else decides or the creator cancels. Names are resolved server-side from visible rows. The API reads in batches of 500 and resolves names in groups of 100. For large organizations move filtering and aggregation into paginated SQL queries.
+- Only the backend service role can invoke write_request. The service binds actor to the verified user. SQL reads the trusted role, locks the request, verifies version, ownership and transition, and writes history in the same transaction. A racing writer receives a conflict. The service key bypasses RLS and must remain secret.
+- Titles and descriptions are trimmed with respective limits of 1–150 and 1–5000 characters. Comments allow 1000 characters. AI prompts allow 3–4000. The provider receives a strict two-field JSON schema. Zod rejects extra fields, blank text and oversized outputs before preview.
+
+## HTTP contract
+
+Use application/json and keep session cookies between calls.
+
+| Method and path | Input | Success |
+| --- | --- | --- |
+| POST /api/login | email, password | 200 |
+| POST /api/logout | empty object | 200 |
+| GET /api/requests | none | 200 profile and items |
+| GET /api/requests/{id} | UUID | 200 request with history |
+| POST /api/requests | title, description | 201 id |
+| POST /api/requests/{id} | target, version and optional comment | 200 id |
+| POST /api/extract | prompt | 200 title and description |
+
+Errors use {"error":{"code":"…","message":"…"}} with optional fields. Malformed input returns 400, expired sessions 401, forbidden actions 403, invisible or missing rows 404, stale or invalid transitions 409, schema failures 422 and provider failures 502 or 503. Refresh on conflict before choosing another action.
+
+## Verification
+
+```sh
+npm run lint
+npm run check
+npm test
+npm run build
+npx playwright install chromium
+npm run e2e
+```
+
+Use the seeded local instance. Playwright starts a production server on port 3100, writes additional fictional requests and saves a silent WebM in test-results. The API test checks RLS, direct RPC denial, concurrency, audit and cancellation. Vitest covers all 50 combinations of role, source and destination plus validation and mocked AI contracts. GitHub Actions runs checks against fresh local containers. No hosted secrets are needed in CI.
+
+## Publishing
+
+1. Create a fresh hosted Supabase project. Disable public signups. Apply supabase/migrations/20261217000000_flow.sql once in the SQL editor. For later upgrades use versioned migrations.
+2. For isolated demo provisioning, use a separate private environment file with the hosted Supabase variables, ISOLATED_DEMO=yes and a new DEMO_PASSWORD. Run node --env-file=.env.demo scripts/seed.mjs. Keep local settings separate.
+3. Publish main to a public GitHub repository and import it into Vercel with the Next.js preset. Set the three Supabase variables and the selected AI settings in production. Keep seed credentials out of Vercel. Set the Supabase site URL to the HTTPS deployment.
+4. Before sharing access, configure provider spending limits and deployment rate limits for login and extraction. Verify both roles in separate sessions, cancellation visibility, real AI generation, logout and mobile layout. Share demo credentials privately.

@@ -34,14 +34,23 @@ export function create(ctx: Session, input: unknown) {
   return write(ctx, { heading: title, body: description });
 }
 async function rows({ db, profile }: Session, id?: string) {
-  let query = db
-    .from("requests")
-    .select("*")
-    .order("updated_at", { ascending: false })
-    .order("id");
-  if (id) query = query.eq("id", z.uuid().parse(id));
-  const { data, error } = await query;
+  const page = (offset: number) => {
+    let query = db
+      .from("requests")
+      .select("*")
+      .order("updated_at", { ascending: false })
+      .order("id");
+    if (id) query = query.eq("id", z.uuid().parse(id));
+    return query.range(offset, offset + 499);
+  };
+  const { data, error } = await page(0);
   if (error) throw error;
+  while (data.length && data.length % 500 === 0) {
+    const more = await page(data.length);
+    if (more.error) throw more.error;
+    if (!more.data.length) break;
+    data.push(...more.data);
+  }
   if (id && !data.length)
     throw new WorkflowError(404, "MISSING", "Request unavailable.");
   if (
@@ -54,11 +63,12 @@ async function rows({ db, profile }: Session, id?: string) {
 // Resolve names only for IDs from user-scoped RLS reads.
 async function names(ids: string[]) {
   const map = new Map<string, string>();
-  if (ids.length) {
+  const unique = [...new Set(ids)];
+  for (let i = 0; i < unique.length; i += 100) {
     const { data, error } = await admin()
       .from("profiles")
       .select("id,full_name")
-      .in("id", [...new Set(ids)]);
+      .in("id", unique.slice(i, i + 100));
     if (error) throw error;
     for (const row of data) map.set(row.id, row.full_name);
   }

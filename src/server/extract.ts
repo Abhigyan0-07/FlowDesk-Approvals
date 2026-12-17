@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { draft, WorkflowError } from "@/domain/workflow";
+import { draft, WorkflowError } from "../domain/workflow";
 export async function extract(input: unknown) {
   const { prompt } = z
     .strictObject({ prompt: z.string().trim().min(3).max(4000) })
